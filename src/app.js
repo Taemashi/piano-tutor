@@ -6,7 +6,7 @@
 
   const S = {
     song: null, notes: [], hands: 'both', mode: 'wait', speed: 1,
-    splitMode: 'auto', splitPoint: 60, edit: false, sel: new Set(), hist: [], overrides: {}, songId: '', handInfo: null,
+    startPos: null, splitMode: 'auto', splitPoint: 60, edit: false, sel: new Set(), hist: [], overrides: {}, songId: '', handInfo: null,
     loopA: 1, loopB: 1, measures: 0,
     steps: [], idx: 0, status: 'idle', noteEls: new Map(), measureEl: [], rowH: 250,
     stats: { ok: 0, bad: 0, errs: 0, total: 0 },
@@ -203,7 +203,7 @@
     $('splitMode').value = 'auto';
     $('splitRow').style.display = 'none';
     S.splitPoint = 60; $('splitPoint').value = 60; updateSplitLabel();
-    S.songId = makeSongId(); loadOverrides(); S.hist = []; S.sel.clear();
+    S.songId = makeSongId(); loadOverrides(); S.hist = []; S.sel.clear(); S.startPos = null;
     if (S.edit) setEdit(false);
     assignHands();
 
@@ -226,6 +226,7 @@
     S.noteEls = r.noteEls; S.measureEl = r.measureEl; S.rowH = r.rowH;
     S.elInfo = new Map();
     for (const [beat, list] of r.noteEls) for (const e of list) S.elInfo.set(e.el, { beat, hand: e.hand });
+    setTimeout(() => { updateFlag(); updateStartUi(); }, 0);
     applyDim();
   }
 
@@ -322,7 +323,7 @@
     Fall.g = cv.getContext('2d'); Fall.w = w; Fall.h = h;
   }
   function fallTarget() {
-    const bm = S.song.beatsPerMeasure, startBeat = (S.loopA - 1) * bm;
+    const startBeat = startBeatEff();
     if (S.edit) return Fall.manual;
     if ((S.status === 'rhythm' || S.status === 'listen') && S.ctx) return startBeat + (S.ctx.currentTime - S.t0) / S.spb;
     if (S.status === 'wait') {
@@ -393,6 +394,15 @@
       g.fillRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1), Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
       g.strokeRect(Math.min(d.x0, d.x1), Math.min(d.y0, d.y1), Math.abs(d.x1 - d.x0), Math.abs(d.y1 - d.y0));
     }
+    if (S.startPos != null) {
+      const y = H - (S.startPos - vb) * ppb;
+      if (y > -12 && y < H + 12) {
+        g.setLineDash([7, 5]); g.strokeStyle = '#e11d48'; g.lineWidth = 2;
+        g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.setLineDash([]);
+        g.fillStyle = '#e11d48'; g.font = 'bold 11px Segoe UI, sans-serif'; g.textAlign = 'right';
+        g.fillText('🚩 inicio', W - 6, y - 5);
+      }
+    }
     // zona de "toca aquí"
     const gr = g.createLinearGradient(0, H - 22, 0, H);
     gr.addColorStop(0, 'rgba(59,130,246,0)'); gr.addColorStop(1, 'rgba(59,130,246,.45)');
@@ -462,7 +472,8 @@
     });
     // Partitura: clic en una figura
     $('score').addEventListener('click', (e) => {
-      if (!S.edit || !S.elInfo) return;
+      if (!S.elInfo) return;
+      if (!S.edit) { if (S.status === 'idle') scoreStartClick(e); return; }
       const g = e.target.closest('.vf-stavenote'); if (!g) return;
       const info = S.elInfo.get(g); if (!info) return;
       const notes = S.notes.filter((n) => n.q === info.beat && n.hand === info.hand);
@@ -498,6 +509,92 @@
     }, { passive: false });
   }
 
+  // ───────────────────────── Punto de inicio y checkpoints ─────────────────────────
+  function startBeatEff() {
+    const bm = S.song.beatsPerMeasure, base = (S.loopA - 1) * bm;
+    if (S.startPos == null || S.startPos >= S.loopB * bm) return base;
+    return Math.max(base, S.startPos);
+  }
+  function measureOf(beat) { return Math.floor(beat / S.song.beatsPerMeasure + 1e-9) + 1; }
+  function updateStartUi() {
+    const el = $('startInfo'); if (!el) return;
+    if (!S.song || S.startPos == null) { el.textContent = 'Empieza desde el principio del rango.'; return; }
+    const bm = S.song.beatsPerMeasure;
+    el.innerHTML = '<b>🚩 Compás ' + measureOf(S.startPos) + '</b>tiempo ' + (+((S.startPos % bm) + 1).toFixed(2));
+  }
+  function updateFlag() {
+    const sc = $('score'); if (!sc) return;
+    let f = $('flag');
+    if (!f) { f = document.createElement('div'); f.id = 'flag'; sc.appendChild(f); }
+    f.style.display = 'none';
+    if (!S.song || S.startPos == null) return;
+    const list = S.noteEls.get(S.startPos), svg = sc.querySelector('svg');
+    if (!list || !list.length || !svg) return;
+    const r = list[0].el.getBoundingClientRect(), sr = svg.getBoundingClientRect(), cr = sc.getBoundingClientRect();
+    if (!r.width && !r.height) return; // vista oculta
+    const me = S.measureEl[measureOf(S.startPos) - 1]; if (!me) return;
+    f.style.left = (r.left - cr.left + r.width / 2) + 'px';
+    f.style.top = ((sr.top - cr.top) + me.y - 10) + 'px';
+    f.style.display = 'block';
+  }
+  function setStart(beat) {
+    if (!S.song) return;
+    const meas = measureOf(beat);
+    if (meas < S.loopA || meas > S.loopB) {
+      S.loopA = Math.min(S.loopA, meas); S.loopB = Math.max(S.loopB, meas);
+      $('loopA').value = S.loopA; $('loopB').value = S.loopB;
+    }
+    S.startPos = beat; updateStartUi(); updateFlag();
+    setFeedback('🚩 Empezarás en el compás ' + meas + '. Pulsa Iniciar.');
+  }
+  function clearStart() { S.startPos = null; updateStartUi(); updateFlag(); setFeedback('Punto de inicio quitado.'); }
+  const nearestBeat = (b) => S.notes.reduce((best, n) => (Math.abs(n.q - b) < Math.abs(best - b) ? n.q : best), S.notes[0].q);
+  function scoreStartClick(e) {
+    const g = e.target.closest('.vf-stavenote'), info = g && S.elInfo.get(g);
+    if (info) { setStart(info.beat); return; }
+    const svg = $('score').querySelector('svg'); if (!svg) return;
+    const sr = svg.getBoundingClientRect(), x = e.clientX - sr.left, y = e.clientY - sr.top;
+    const bm = S.song.beatsPerMeasure;
+    for (let m = 0; m < S.measureEl.length; m++) {
+      const me = S.measureEl[m];
+      if (me && x >= me.x && x <= me.x + me.w && y >= me.y - 20 && y <= me.y + 200) {
+        const first = S.notes.filter((n) => n.q >= m * bm).reduce((b, n) => Math.min(b, n.q), Infinity);
+        setStart(Number.isFinite(first) ? first : m * bm); return;
+      }
+    }
+  }
+  function placeCheckpoint() {
+    if (!S.song || S.status === 'idle' || S.edit) return;
+    let beat;
+    if (S.status === 'wait') { const st = S.steps[S.idx]; beat = st ? st.beat : null; }
+    else {
+      const now = fallTarget();
+      const past = S.steps.filter((st) => st.beat <= now + 0.01);
+      beat = past.length ? past[past.length - 1].beat : (S.steps[0] && S.steps[0].beat);
+    }
+    if (beat == null) return;
+    S.startPos = beat; updateStartUi(); updateFlag();
+    setFeedback('🚩 Checkpoint en el compás ' + measureOf(beat) + '. Retroceso = volver aquí.', 'good');
+  }
+  function returnToCheckpoint() {
+    if (!S.song || S.edit) return;
+    start();
+  }
+  function initStartPos() {
+    $('cpSet').addEventListener('click', placeCheckpoint);
+    $('cpBack').addEventListener('click', returnToCheckpoint);
+    $('cpClear').addEventListener('click', clearStart);
+    document.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) b.blur(); });
+    const cv = $('fall');
+    cv.addEventListener('click', (e) => {
+      if (S.edit || S.status !== 'idle' || !S.song) return;
+      const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      const hit = [...Fall.hit].reverse().find((h) => x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h);
+      setStart(hit ? hit.n.q : nearestBeat(Fall.view + (Fall.h - y) / Fall.ppb));
+    });
+    window.addEventListener('resize', () => setTimeout(updateFlag, 50));
+  }
+
   function setView(v) {
     document.body.dataset.view = v; store.set('view', v);
     document.querySelectorAll('#views button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
@@ -511,7 +608,7 @@
     for (const n of S.notes) {
       if (!handActive(n.hand)) continue;
       const meas = Math.floor(n.q / bm + 1e-9) + 1;
-      if (meas < S.loopA || meas > S.loopB) continue;
+      if (meas < S.loopA || meas > S.loopB || n.q < startBeatEff()) continue;
       let s = m.get(n.q);
       if (!s) { s = { beat: n.q, pitches: new Set(), hands: new Map(), measure: meas, got: new Set(), state: 'idle', err: false, time: 0 }; m.set(n.q, s); }
       s.pitches.add(n.pitch); s.hands.set(n.pitch, n.hand);
@@ -599,7 +696,7 @@
     const ctx = audio();
     const bm = S.song.beatsPerMeasure;
     const spb = 60 / (S.song.bpm * S.speed);
-    const startBeat = (S.loopA - 1) * bm, endBeat = S.loopB * bm;
+    const startBeat = startBeatEff(), endBeat = S.loopB * bm;
     const countIn = S.mode === 'rhythm' || S.metro ? bm : 0;
     S.spb = spb;
     S.tol = Math.max(0.18, 0.3 * spb);
@@ -822,6 +919,9 @@
   window.addEventListener('keydown', (e) => {
     if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName) && document.activeElement.type !== 'checkbox' && document.activeElement.type !== 'range') return;
+    if (e.key === 'Enter') { e.preventDefault(); placeCheckpoint(); return; }
+    if (e.key === 'Backspace') { e.preventDefault(); returnToCheckpoint(); return; }
+    if (e.key === ' ') { e.preventDefault(); if (S.song) (S.status === 'idle' ? start() : stopAll()); return; }
     const p = KEYMAP[e.key.toLowerCase()];
     if (p != null) noteOn(p, 90);
   });
@@ -871,6 +971,7 @@
     $('modeHelp').textContent = MODE_HELP.wait;
     segment('views', setView);
     initEditor();
+    initStartPos();
     const sv = store.get('view', 'fall');
     setView(['fall', 'score', 'both'].includes(sv) ? sv : 'fall');
     new ResizeObserver(fallResize).observe($('fallWrap'));

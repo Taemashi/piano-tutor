@@ -92,3 +92,7 @@ body[data-view=fall] #scoreWrap { display: none; }
 .info b { display: block; }
 body.editing #fall { cursor: crosshair; }
 body.editing .vf-stavenote { cursor: pointer; }
+
+#score { position: relative; }
+#flag { position: absolute; width: 0; height: 200px; border-left: 2px dashed #e11d48; pointer-events: none; z-index: 3; }
+#flag::before { content: '🚩'; position: absolute; left: -3px; top: -20px; font-size: 16px; }
